@@ -328,8 +328,13 @@ class Pipeline:
         if expected == "swap":
             from .swap import SwapRanker
 
-            if checkpoint["config"]["swap_transition_weight"] != self.cfg["swap_transition_weight"]:
+            saved = checkpoint["config"]
+            if saved["swap_transition_weight"] != self.cfg["swap_transition_weight"]:
                 raise ValueError("swap_transition_weight differs from the checkpoint training configuration")
+            if saved.get("swap_ranking_weight", 1.0) != self.cfg["swap_ranking_weight"]:
+                raise ValueError("swap_ranking_weight differs from the checkpoint training configuration")
+            if saved.get("swap_use_regional_state", True) != self.cfg["swap_use_regional_state"]:
+                raise ValueError("swap_use_regional_state differs from the checkpoint training configuration")
             model = SwapRanker(checkpoint["input_dim"], checkpoint["hidden_dim"]).to(self.device)
             model.load_state_dict(checkpoint["model"])
             model.swap_threshold = (
@@ -419,7 +424,13 @@ class Pipeline:
 
                 selected, actions = self._swap_actions(case, candidates)
                 x = swap_inputs(
-                    query, features, data["regional_state"], selected, actions, self.cfg["feature_mode"]
+                    query,
+                    features,
+                    data["regional_state"],
+                    selected,
+                    actions,
+                    self.cfg["feature_mode"],
+                    use_regional_state=self.cfg["swap_use_regional_state"],
                 )
                 logits, scores = ranker(x)
                 choice = choose_swap(scores, ranker.swap_threshold)

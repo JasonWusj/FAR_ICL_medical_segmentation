@@ -60,6 +60,8 @@ DEFAULTS = dict(
     correction_uncertainty_weight=0.0,
     correction_cost=0.001,
     swap_transition_weight=1.0,
+    swap_ranking_weight=1.0,
+    swap_use_regional_state=True,
     swap_threshold=None,
 )
 
@@ -111,11 +113,13 @@ def load_config(path, overrides=()):
     for key in ("correction_harm_weight", "correction_uncertainty_weight", "correction_cost"):
         if not np.isfinite(cfg[key]) or cfg[key] < 0:
             raise ValueError(f"{key} must be finite and nonnegative")
-    for key in ("swap_transition_weight", "swap_threshold"):
+    for key in ("swap_transition_weight", "swap_ranking_weight", "swap_threshold"):
         if key == "swap_threshold" and cfg[key] is None:
             continue
         if not np.isfinite(cfg[key]) or cfg[key] < 0:
             raise ValueError(f"{key} must be finite and nonnegative")
+    if not isinstance(cfg["swap_use_regional_state"], bool):
+        raise ValueError("swap_use_regional_state must be a boolean")
     return cfg
 
 

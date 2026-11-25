@@ -27,6 +27,7 @@ def _groups(path, pipeline, kind, lookup):
             sample["selected"],
             sample["actions"],
             pipeline.cfg["feature_mode"],
+            use_regional_state=pipeline.cfg["swap_use_regional_state"],
         )
         return [{"x": inputs, "y": sample["deltas"].float(), "transitions": sample["transitions"]}]
     from .correction import correction_inputs
@@ -46,7 +47,13 @@ def _loss_and_scores(model, group, cfg, kind):
         from .swap import swap_loss
 
         return (
-            swap_loss(outputs, group["transitions"].to(y.device), y, cfg["swap_transition_weight"]),
+            swap_loss(
+                outputs,
+                group["transitions"].to(y.device),
+                y,
+                cfg["swap_transition_weight"],
+                ranking_weight=cfg["swap_ranking_weight"],
+            ),
             outputs[1],
             y,
         )
@@ -69,8 +76,16 @@ def checkpoint_path(pipeline, kind):
     if kind == "correction":
         keys += ("correction_harm_weight",)
     if kind == "swap":
-        keys = ("lr", "hidden_dim", "swap_transition_weight")
-    train_id = digest({k: pipeline.cfg[k] for k in keys})[:12]
+        # Historical ids hash only these three fields. Extra switches are added
+        # only when they leave that protocol, so old checkpoints stay put.
+        payload = {k: pipeline.cfg[k] for k in ("lr", "hidden_dim", "swap_transition_weight")}
+        if pipeline.cfg["swap_ranking_weight"] != 1.0:
+            payload["swap_ranking_weight"] = pipeline.cfg["swap_ranking_weight"]
+        if pipeline.cfg["swap_use_regional_state"] is not True:
+            payload["swap_use_regional_state"] = pipeline.cfg["swap_use_regional_state"]
+        train_id = digest(payload)[:12]
+    else:
+        train_id = digest({k: pipeline.cfg[k] for k in keys})[:12]
     return (
         Path(pipeline.cfg["output"])
         / "checkpoints"
@@ -134,6 +149,10 @@ def train(pipeline, kind, resume=False):
         for key in keys:
             if state["config"][key] != cfg[key]:
                 raise ValueError(f"Resume config mismatch: {key}")
+        if kind == "swap":
+            for key, default in (("swap_ranking_weight", 1.0), ("swap_use_regional_state", True)):
+                if state["config"].get(key, default) != cfg[key]:
+                    raise ValueError(f"Resume config mismatch: {key}")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         first_epoch, best_loss, stale, history = (
