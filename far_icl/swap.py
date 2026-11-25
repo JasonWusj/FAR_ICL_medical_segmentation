@@ -27,8 +27,13 @@ def transition_targets(before, after, truth, grid):
     return F.adaptive_avg_pool2d(events.float(), (grid, grid)).flatten(1).T
 
 
-def swap_inputs(query, features, state, selected, actions, feature_mode):
-    """Build [action, region, feature] inputs from the currently observed state."""
+def swap_inputs(query, features, state, selected, actions, feature_mode, *, use_regional_state=True):
+    """Build [action, region, feature] inputs from the currently observed state.
+
+    ``use_regional_state=False`` drops the existing regional-state channels and
+    keeps the grid axis, so the current gain pool and transition head still see
+    one vector per cell. It does not add a new head.
+    """
     pairs = torch.stack([pair_features(query, candidate, feature_mode) for candidate in features])
     keys = ["global_feature"]
     if feature_mode in {"shape", "full"}:
@@ -41,10 +46,10 @@ def swap_inputs(query, features, state, selected, actions, feature_mode):
     outgoing, incoming = torch.tensor(actions, device=pairs.device, dtype=torch.long).reshape(-1, 2).T
     kept = (supports[sorted(selected)].sum(0) - supports[outgoing]) / max(len(selected) - 1, 1)
     action_features = torch.cat([pairs[incoming], supports[outgoing], kept], dim=1)
-    return torch.cat(
-        [action_features[:, None].expand(-1, len(state), -1), state[None].expand(len(actions), -1, -1)],
-        dim=-1,
-    )
+    repeated = action_features[:, None].expand(-1, len(state), -1).contiguous()
+    if not use_regional_state:
+        return repeated
+    return torch.cat([repeated, state[None].expand(len(actions), -1, -1)], dim=-1)
 
 
 class SwapRanker(nn.Module):

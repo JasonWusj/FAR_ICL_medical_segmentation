@@ -66,5 +66,12 @@ def test_inputs_preserve_set_symmetry_and_distinguish_outgoing_members():
     swap_loss((logits, gains), targets, labels, transition_weight=0).backward(retain_graph=True)
     assert model.transition_head.weight.grad is None
     assert model.gain_head.weight.grad is not None
+    smooth = torch.nn.functional.smooth_l1_loss(gains, labels)
+    torch.testing.assert_close(
+        swap_loss((logits, gains), targets, labels, transition_weight=0, ranking_weight=0), smooth
+    )
+    without_state = swap_inputs(candidates[0], candidates, state, selected, actions, "image", use_regional_state=False)
+    assert without_state.shape[:2] == x.shape[:2]
+    assert without_state.shape[-1] == x.shape[-1] - state.shape[-1]
     swap_loss((logits, gains), targets, labels).backward()
     assert torch.isfinite(model.transition_head.weight.grad).all()
