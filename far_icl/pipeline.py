@@ -326,12 +326,17 @@ class Pipeline:
         if checkpoint["kind"] != expected or checkpoint["signature"] != self.signature_for(expected):
             raise ValueError("Checkpoint type/provenance mismatch; use matching config and bank")
         if expected == "swap":
-            from .swap import SwapRanker
+            from .swap import build_swap_model
 
             if checkpoint["config"]["swap_transition_weight"] != self.cfg["swap_transition_weight"]:
                 raise ValueError("swap_transition_weight differs from the checkpoint training configuration")
-            model = SwapRanker(checkpoint["input_dim"], checkpoint["hidden_dim"]).to(self.device)
+            arch = checkpoint["config"].get("swap_arch", "v1")
+            dropout = checkpoint["config"].get("swap_dropout", 0.2)
+            model = build_swap_model(
+                checkpoint["input_dim"], checkpoint["hidden_dim"], arch=arch, dropout=dropout
+            ).to(self.device)
             model.load_state_dict(checkpoint["model"])
+            model.swap_arch = arch
             model.swap_threshold = (
                 checkpoint["swap_threshold"]
                 if self.cfg["swap_threshold"] is None
@@ -419,7 +424,13 @@ class Pipeline:
 
                 selected, actions = self._swap_actions(case, candidates)
                 x = swap_inputs(
-                    query, features, data["regional_state"], selected, actions, self.cfg["feature_mode"]
+                    query,
+                    features,
+                    data["regional_state"],
+                    selected,
+                    actions,
+                    self.cfg["feature_mode"],
+                    arch=getattr(ranker, "swap_arch", self.cfg["swap_arch"]),
                 )
                 logits, scores = ranker(x)
                 choice = choose_swap(scores, ranker.swap_threshold)

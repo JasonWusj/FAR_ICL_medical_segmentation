@@ -61,6 +61,11 @@ DEFAULTS = dict(
     correction_cost=0.001,
     swap_transition_weight=1.0,
     swap_threshold=None,
+    swap_arch="v1",
+    swap_dropout=0.2,
+    swap_weight_decay=0.01,
+    swap_lr_schedule="none",
+    swap_select_metric="loss",
 )
 
 
@@ -116,6 +121,16 @@ def load_config(path, overrides=()):
             continue
         if not np.isfinite(cfg[key]) or cfg[key] < 0:
             raise ValueError(f"{key} must be finite and nonnegative")
+    if cfg["swap_arch"] not in {"v1", "v2"}:
+        raise ValueError("swap_arch must be v1 or v2")
+    if not 0 <= cfg["swap_dropout"] < 1:
+        raise ValueError("swap_dropout must be in [0, 1)")
+    if not np.isfinite(cfg["swap_weight_decay"]) or cfg["swap_weight_decay"] < 0:
+        raise ValueError("swap_weight_decay must be finite and nonnegative")
+    if cfg["swap_lr_schedule"] not in {"none", "cosine"}:
+        raise ValueError("swap_lr_schedule must be none or cosine")
+    if cfg["swap_select_metric"] not in {"loss", "gain"}:
+        raise ValueError("swap_select_metric must be loss or gain")
     return cfg
 
 

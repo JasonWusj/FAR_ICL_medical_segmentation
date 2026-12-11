@@ -11,6 +11,30 @@ from .config import atomic_save, digest, read_tensor, seed_all, write_json
 from .retrieval import UtilityRanker, ranking_loss
 
 
+def _to_device(x, device):
+    if isinstance(x, dict):
+        return {k: v.to(device) for k, v in x.items()}
+    return x.to(device)
+
+
+def _input_dims(x):
+    if isinstance(x, dict):
+        return {k: int(v.shape[-1]) for k, v in x.items()}
+    return int(x.shape[-1])
+
+
+def _swap_train_keys(cfg):
+    base = ("lr", "hidden_dim", "swap_transition_weight")
+    if (
+        cfg["swap_arch"] == "v1"
+        and cfg["swap_weight_decay"] == 0.01
+        and cfg["swap_lr_schedule"] == "none"
+        and cfg["swap_select_metric"] == "loss"
+    ):
+        return base
+    return base + ("swap_arch", "swap_dropout", "swap_weight_decay", "swap_lr_schedule", "swap_select_metric")
+
+
 def _groups(path, pipeline, kind, lookup):
     sample = read_tensor(path)
     if kind not in {"correction", "swap"}:
@@ -27,6 +51,7 @@ def _groups(path, pipeline, kind, lookup):
             sample["selected"],
             sample["actions"],
             pipeline.cfg["feature_mode"],
+            arch=pipeline.cfg["swap_arch"],
         )
         return [{"x": inputs, "y": sample["deltas"].float(), "transitions": sample["transitions"]}]
     from .correction import correction_inputs
@@ -40,7 +65,7 @@ def _groups(path, pipeline, kind, lookup):
 
 
 def _loss_and_scores(model, group, cfg, kind):
-    outputs = model(group["x"].to(cfg["device"]))
+    outputs = model(_to_device(group["x"], cfg["device"]))
     y = group["y"].to(cfg["device"])
     if kind == "swap":
         from .swap import swap_loss
@@ -69,7 +94,7 @@ def checkpoint_path(pipeline, kind):
     if kind == "correction":
         keys += ("correction_harm_weight",)
     if kind == "swap":
-        keys = ("lr", "hidden_dim", "swap_transition_weight")
+        keys = _swap_train_keys(pipeline.cfg)
     train_id = digest({k: pipeline.cfg[k] for k in keys})[:12]
     return (
         Path(pipeline.cfg["output"])
@@ -107,21 +132,29 @@ def train(pipeline, kind, resume=False):
     if patients["train"] & patients["val"]:
         raise ValueError("Patient leakage in ranker supervision")
     lookup = {entry["case"]["case_id"]: entry["features"] for entry in pipeline.bank.entries}
-    input_dim = _groups(paths["train"][0], pipeline, kind, lookup)[0]["x"].shape[-1]
-    model_class = UtilityRanker
-    if kind == "correction":
+    input_dim = _input_dims(_groups(paths["train"][0], pipeline, kind, lookup)[0]["x"])
+    if kind == "swap":
+        from .swap import build_swap_model
+
+        model = build_swap_model(
+            input_dim, cfg["hidden_dim"], arch=cfg["swap_arch"], dropout=cfg["swap_dropout"]
+        ).to(device)
+    elif kind == "correction":
         from .correction import CorrectionRanker
 
-        model_class = CorrectionRanker
-    if kind == "swap":
-        from .swap import SwapRanker
-
-        model_class = SwapRanker
-    model = model_class(input_dim, cfg["hidden_dim"]).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["lr"])
+        model = CorrectionRanker(input_dim, cfg["hidden_dim"]).to(device)
+    else:
+        model = UtilityRanker(input_dim, cfg["hidden_dim"]).to(device)
+    weight_decay = cfg["swap_weight_decay"] if kind == "swap" else 0.01
+    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=weight_decay)
+    scheduler = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg["epochs"], eta_min=cfg["lr"] * 0.05)
+        if kind == "swap" and cfg["swap_lr_schedule"] == "cosine"
+        else None
+    )
     best_path = checkpoint_path(pipeline, kind)
     last_path = best_path.with_name("last.pt")
-    first_epoch, best_loss, stale, history = 0, float("inf"), 0, []
+    first_epoch, best_loss, best_gain, stale, history = 0, float("inf"), -float("inf"), 0, []
     if resume and last_path.exists():
         state = read_tensor(last_path)
         if state["signature"] != pipeline.signature_for(kind) or state["kind"] != kind:
@@ -130,15 +163,18 @@ def train(pipeline, kind, resume=False):
         if kind == "correction":
             keys += ("correction_harm_weight",)
         if kind == "swap":
-            keys = ("lr", "hidden_dim", "swap_transition_weight")
+            keys = _swap_train_keys(cfg)
         for key in keys:
-            if state["config"][key] != cfg[key]:
+            if state["config"].get(key) != cfg[key]:
                 raise ValueError(f"Resume config mismatch: {key}")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
-        first_epoch, best_loss, stale, history = (
+        if scheduler is not None and "scheduler" in state:
+            scheduler.load_state_dict(state["scheduler"])
+        first_epoch, best_loss, best_gain, stale, history = (
             state["epoch"] + 1,
             state["best_loss"],
+            state.get("best_gain", -float("inf")),
             state["stale"],
             state["history"],
         )
@@ -183,8 +219,8 @@ def train(pipeline, kind, resume=False):
         val = float(np.mean(validation))
         if not np.isfinite(val):
             raise FloatingPointError("Nonfinite validation loss")
-        improved = val < best_loss
-        best_loss, stale = (val, 0) if improved else (best_loss, stale + 1)
+        if scheduler is not None:
+            scheduler.step()
         log = dict(
             epoch=epoch + 1,
             train_loss=float(np.mean(losses)),
@@ -192,6 +228,11 @@ def train(pipeline, kind, resume=False):
             val_selection_regret=float(np.mean(regrets)),
         )
         if kind == "swap":
+            thresholds = (
+                tuple(round(0.0025 * i, 4) for i in range(13))
+                if cfg["swap_arch"] == "v2"
+                else (0.0, 0.005, 0.01, 0.02)
+            )
             # Each validation query contributes its best predicted action or a no-op.
             gain, threshold = max(
                 (
@@ -199,13 +240,25 @@ def train(pipeline, kind, resume=False):
                     / len(swap_choices),
                     t,
                 )
-                for t in (0.0, 0.005, 0.01, 0.02)
+                for t in thresholds
             )
             log.update(
                 swap_threshold=threshold,
                 val_selected_delta_dice=gain,
                 val_selection_regret=float(np.mean([max(0.0, best) for _, _, best in swap_choices])) - gain,
             )
+            if cfg["swap_select_metric"] == "gain":
+                improved = (gain > best_gain + 1e-12) or (abs(gain - best_gain) <= 1e-12 and val < best_loss)
+                if improved:
+                    best_gain, best_loss, stale = gain, min(best_loss, val), 0
+                else:
+                    stale += 1
+            else:
+                improved = val < best_loss
+                best_loss, stale = (val, 0) if improved else (best_loss, stale + 1)
+        else:
+            improved = val < best_loss
+            best_loss, stale = (val, 0) if improved else (best_loss, stale + 1)
         history.append(log)
         print(log, flush=True)
         state = dict(
@@ -217,10 +270,13 @@ def train(pipeline, kind, resume=False):
             kind=kind,
             signature=pipeline.signature_for(kind),
             best_loss=best_loss,
+            best_gain=best_gain,
             stale=stale,
             history=history,
             config=cfg,
         )
+        if scheduler is not None:
+            state["scheduler"] = scheduler.state_dict()
         if kind == "swap":
             state["swap_threshold"] = log["swap_threshold"]
         if improved:

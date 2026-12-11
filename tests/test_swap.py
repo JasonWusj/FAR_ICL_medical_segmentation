@@ -68,3 +68,24 @@ def test_inputs_preserve_set_symmetry_and_distinguish_outgoing_members():
     assert model.gain_head.weight.grad is not None
     swap_loss((logits, gains), targets, labels).backward()
     assert torch.isfinite(model.transition_head.weight.grad).all()
+
+
+def test_swap_ranker_v2_shapes_and_gradients():
+    from far_icl.swap import build_swap_model
+
+    candidates = [{"global_feature": vector} for vector in torch.eye(4)]
+    selected = [2, 0]
+    state = torch.ones(4, 7)
+    actions = swap_actions(selected, len(candidates))
+    x = swap_inputs(candidates[0], candidates, state, selected, actions, "image", arch="v2")
+    dims = {k: v.shape[-1] for k, v in x.items()}
+    model = build_swap_model(dims, hidden_dim=16, arch="v2", dropout=0.1)
+    logits, gains = model(x)
+    assert logits.shape == (4, 4, 5)
+    assert gains.shape == (4,)
+    targets = torch.zeros_like(logits)
+    targets[..., 4] = 1
+    labels = torch.tensor([0.25, -0.125, 0.0, 0.1])
+    swap_loss((logits, gains), targets, labels).backward()
+    assert torch.isfinite(model.gain_head.weight.grad).all()
+    assert torch.isfinite(model.transition_head.weight.grad).all()
