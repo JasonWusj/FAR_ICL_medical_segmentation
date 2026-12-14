@@ -27,13 +27,24 @@ def stability_s3(prediction):
 
 
 @torch.no_grad()
-def run(cfg, method, split):
+def run(cfg, method, split, ires_encoders=None):
     pipe = Pipeline(cfg)
-    second_encoder = second_bank = None
-    if method == "ires_s3_adapted":
-        alt = dict(cfg, encoder="dinov2")
-        second_encoder = ImageEncoder(alt).to(pipe.device).eval()
-        second_bank = CaseBank(pipe.cases, alt, second_encoder, pipe.manifest_hash)
+    extra_banks = []
+    if method in {"ires_s3_adapted", "ires_multi_adapted"}:
+        enc_names = (
+            ires_encoders
+            if ires_encoders
+            else (
+                ["dinov2", "convnext_tiny", "swin_t", "vit_b_16"]
+                if method == "ires_multi_adapted"
+                else ["dinov2"]
+            )
+        )
+        for enc_name in enc_names:
+            alt = dict(cfg, encoder=enc_name, encoder_weights=None)
+            enc = ImageEncoder(alt).to(pipe.device).eval()
+            bank = CaseBank(pipe.cases, alt, enc, pipe.manifest_hash)
+            extra_banks.append((enc_name, enc, bank))
     rows = []
     for case in tqdm(pipe.queries(split), desc=f"{method}/{split}"):
         pipe.segmenter.reset_stats()
@@ -55,20 +66,20 @@ def run(cfg, method, split):
         else:
             data = load_case(case, cfg, with_mask=False)
             rng = pipe.rng_for(case)
-            z1, _ = pipe.encoder(data["rgb"][None].to(pipe.device))
-            z2, _ = second_encoder(data["rgb"][None].to(pipe.device))
-            supports1 = pipe.bank.candidates(case, z1[0], cfg["k"])
-            supports2 = second_bank.candidates(case, z2[0], cfg["k"])
-            # Reset deterministic stochastic-model state for each trial.
-            torch.manual_seed(int(rng.integers(0, 2**31)))
-            p1 = pipe.segmenter(data["image"], supports1)
-            torch.manual_seed(int(rng.integers(0, 2**31)))
-            p2 = pipe.segmenter(data["image"], supports2)
-            s1, s2 = stability_s3(p1), stability_s3(p2)
-            supports, prediction = (supports1, p1) if s1 >= s2 else (supports2, p2)
-            chosen_encoder = "resnet50" if s1 >= s2 else "dinov2"
-            selection_info = {"s3_resnet50": s1, "s3_dinov2": s2,
-                              "chosen_encoder": chosen_encoder}
+            rgb = data["rgb"][None].to(pipe.device)
+            trials = [(cfg["encoder"], pipe.encoder, pipe.bank)] + extra_banks
+            best_score, supports, prediction, chosen_encoder = -1.0, None, None, None
+            selection_info = {}
+            for enc_name, enc, bank in trials:
+                z_enc, _ = enc(rgb)
+                cand_sup = bank.candidates(case, z_enc[0], cfg["k"])
+                torch.manual_seed(int(rng.integers(0, 2**31)))
+                pred_enc = pipe.segmenter(data["image"], cand_sup)
+                s3 = stability_s3(pred_enc)
+                selection_info[f"s3_{enc_name}"] = s3
+                if s3 > best_score:
+                    best_score, supports, prediction, chosen_encoder = s3, cand_sup, pred_enc, enc_name
+            selection_info["chosen_encoder"] = chosen_encoder
         pipe.segmenter.sync()
         elapsed = time.perf_counter() - start
         truth = load_case(case, cfg)["mask"]
@@ -102,7 +113,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/isic.yaml")
     parser.add_argument("--set", action="append", default=[])
-    parser.add_argument("--method", choices=("dual_similarity_adapted", "ires_s3_adapted"), required=True)
+    parser.add_argument(
+        "--method", choices=("dual_similarity_adapted", "ires_s3_adapted", "ires_multi_adapted"), required=True
+    )
     parser.add_argument("--split", choices=("val", "test"), required=True)
     args = parser.parse_args()
     run(load_config(args.config, args.set), args.method, args.split)

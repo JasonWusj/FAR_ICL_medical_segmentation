@@ -66,6 +66,7 @@ DEFAULTS = dict(
     swap_weight_decay=0.01,
     swap_lr_schedule="none",
     swap_select_metric="loss",
+    swap_init_method="knn",
 )
 
 
@@ -131,6 +132,8 @@ def load_config(path, overrides=()):
         raise ValueError("swap_lr_schedule must be none or cosine")
     if cfg["swap_select_metric"] not in {"loss", "gain"}:
         raise ValueError("swap_select_metric must be loss or gain")
+    if cfg["swap_init_method"] not in {"knn", "dual_sc"}:
+        raise ValueError("swap_init_method must be knn or dual_sc")
     return cfg
 
 

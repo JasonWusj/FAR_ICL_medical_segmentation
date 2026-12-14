@@ -86,9 +86,10 @@ class Pipeline:
 
     def signature_for(self, kind):
         if kind == "swap":
-            return digest(
-                dict(base=self.signature, k=self.cfg["k"], grid=self.cfg["correction_grid"], swap_schema=1)
-            )
+            payload = dict(base=self.signature, k=self.cfg["k"], grid=self.cfg["correction_grid"], swap_schema=1)
+            if self.cfg["swap_init_method"] != "knn":
+                payload["swap_init_method"] = self.cfg["swap_init_method"]
+            return digest(payload)
         if kind == "correction":
             return digest(dict(base=self.signature, grid=self.cfg["correction_grid"], correction_schema=1))
         return self.signature
@@ -121,6 +122,20 @@ class Pipeline:
         if need_failure:
             initial = candidates[: min(self.cfg["initial_k"], len(candidates))]
             pred = self.segmenter(data["image"], initial)
+            if self.cfg["swap_init_method"] == "dual_sc" and with_regions:
+                from .features import shape_descriptor
+
+                q_shape = shape_descriptor(pred)
+                scores = [
+                    float(z[0] @ feat["global_feature"])
+                    + float(torch.nn.functional.cosine_similarity(q_shape, feat["shape"], dim=0))
+                    for feat in features
+                ]
+                order = np.argsort(scores)[::-1].tolist()
+                candidates = [candidates[j] for j in order]
+                features = [features[j] for j in order]
+                initial = candidates[: min(self.cfg["initial_k"], len(candidates))]
+                pred = self.segmenter(data["image"], initial)
             uncertainty = estimate_uncertainty(
                 self.segmenter, data["image"], candidates, initial, self.cfg, rng
             )

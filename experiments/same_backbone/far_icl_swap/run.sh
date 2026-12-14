@@ -6,10 +6,15 @@ OUT="$OUT_BASE/same_backbone/far_icl_swap"
 SPLIT="${SPLIT:-val}"
 VARIANT="${VARIANT:-full}"
 UNCERTAINTY="${UNCERTAINTY:-none}"
+ENCODER="${ENCODER:-resnet50}"
+SWAP_INIT_METHOD="${SWAP_INIT_METHOD:-knn}"
 setting_tag="k${K}_n${CANDIDATE_N}_${UNCERTAINTY}"
+if [[ "$ENCODER" != "resnet50" ]]; then setting_tag+="_${ENCODER}"; fi
+if [[ "$SWAP_INIT_METHOD" != "knn" ]]; then setting_tag+="_init_${SWAP_INIT_METHOD}"; fi
 if [[ -n "${SWAP_THRESHOLD:-}" ]]; then setting_tag+="_t${SWAP_THRESHOLD}"; fi
 mkdir -p "$OUT/logs"
 args=(--config configs/isic.yaml "${common_args[@]}" --set "initial_k=$K"
+      --set "encoder=$ENCODER" --set "swap_init_method=$SWAP_INIT_METHOD"
       --set "output=$OUT" --set "uncertainty=$UNCERTAINTY" --set "epochs=${EPOCHS:-40}"
       --set "patience=${PATIENCE:-8}" --set "lr=${LR:-0.0001}")
 run_variant() {

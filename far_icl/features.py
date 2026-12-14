@@ -35,6 +35,23 @@ class ImageEncoder(nn.Module):
                     torch.load(cfg["encoder_weights"], map_location="cpu", weights_only=True)
                 )
             self.dim = 384
+        elif self.name == "convnext_tiny":
+            from torchvision.models import ConvNeXt_Tiny_Weights, convnext_tiny
+
+            model = convnext_tiny(weights=ConvNeXt_Tiny_Weights.IMAGENET1K_V1)
+            self.model = model.features
+            self.dim = 768
+        elif self.name == "swin_t":
+            from torchvision.models import Swin_T_Weights, swin_t
+
+            model = swin_t(weights=Swin_T_Weights.IMAGENET1K_V1)
+            self.model = nn.Sequential(model.features, model.norm)
+            self.dim = 768
+        elif self.name == "vit_b_16":
+            from torchvision.models import ViT_B_16_Weights, vit_b_16
+
+            self.model = vit_b_16(weights=ViT_B_16_Weights.IMAGENET1K_V1)
+            self.dim = 768
         else:
             raise ValueError(f"Unknown encoder: {self.name}")
         self.eval().requires_grad_(False)
@@ -45,9 +62,18 @@ class ImageEncoder(nn.Module):
         mean = x.new_tensor([0.485, 0.456, 0.406])[None, :, None, None]
         std = x.new_tensor([0.229, 0.224, 0.225])[None, :, None, None]
         x = (x - mean) / std
-        if self.name == "resnet50":
+        if self.name in {"resnet50", "convnext_tiny"}:
             fmap = self.model(x)
             global_feature = fmap.mean((-2, -1))
+        elif self.name == "swin_t":
+            fmap = self.model(x).permute(0, 3, 1, 2)
+            global_feature = fmap.mean((-2, -1))
+        elif self.name == "vit_b_16":
+            feats = self.model._process_input(x)
+            cls = self.model.class_token.expand(x.shape[0], -1, -1)
+            tokens = self.model.encoder(torch.cat([cls, feats], dim=1))
+            global_feature = tokens[:, 0]
+            fmap = tokens[:, 1:].transpose(1, 2).reshape(x.shape[0], self.dim, 14, 14)
         else:
             features = self.model.forward_features(x)
             fmap = features["x_norm_patchtokens"].transpose(1, 2).reshape(x.shape[0], self.dim, 16, 16)
