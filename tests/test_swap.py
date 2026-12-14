@@ -89,3 +89,33 @@ def test_swap_ranker_v2_shapes_and_gradients():
     swap_loss((logits, gains), targets, labels).backward()
     assert torch.isfinite(model.gain_head.weight.grad).all()
     assert torch.isfinite(model.transition_head.weight.grad).all()
+
+
+def test_swap_ranker_v3_shapes_and_gradients():
+    from far_icl.swap import build_swap_model, swap_scores
+
+    candidates = [{"global_feature": vector} for vector in torch.eye(4)]
+    selected = [2, 0]
+    state = torch.ones(4, 7)
+    actions = swap_actions(selected, len(candidates))
+    x = swap_inputs(candidates[0], candidates, state, selected, actions, "image", arch="v3")
+    dims = {
+        "vis_modalities": int(x["q_vis"].shape[0]),
+        "vis_dim": int(x["q_vis"].shape[-1]),
+        "shape": int(x["shape"].shape[-1]),
+        "scalar": int(x["scalar"].shape[-1]),
+        "region": int(x["region"].shape[-1]),
+    }
+    model = build_swap_model(dims, hidden_dim=16, arch="v3", dropout=0.1)
+    outputs = model(x)
+    logits, gains, accept_logits = outputs
+    assert logits.shape == (4, 4, 5)
+    assert gains.shape == (4,)
+    assert accept_logits.shape == (4,)
+    assert swap_scores(outputs).shape == (4,)
+    targets = torch.zeros_like(logits)
+    targets[..., 4] = 1
+    labels = torch.tensor([0.25, -0.125, 0.0, 0.1])
+    swap_loss(outputs, targets, labels).backward()
+    assert torch.isfinite(model.gain_head.weight.grad).all()
+    assert torch.isfinite(model.accept_head.weight.grad).all()

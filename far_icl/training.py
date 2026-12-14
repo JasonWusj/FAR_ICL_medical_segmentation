@@ -19,6 +19,14 @@ def _to_device(x, device):
 
 def _input_dims(x):
     if isinstance(x, dict):
+        if "q_vis" in x:
+            return {
+                "vis_modalities": int(x["q_vis"].shape[0]),
+                "vis_dim": int(x["q_vis"].shape[-1]),
+                "shape": int(x["shape"].shape[-1]),
+                "scalar": int(x["scalar"].shape[-1]),
+                "region": int(x["region"].shape[-1]),
+            }
         return {k: int(v.shape[-1]) for k, v in x.items()}
     return int(x.shape[-1])
 
@@ -68,11 +76,11 @@ def _loss_and_scores(model, group, cfg, kind):
     outputs = model(_to_device(group["x"], cfg["device"]))
     y = group["y"].to(cfg["device"])
     if kind == "swap":
-        from .swap import swap_loss
+        from .swap import swap_loss, swap_scores
 
         return (
             swap_loss(outputs, group["transitions"].to(y.device), y, cfg["swap_transition_weight"]),
-            outputs[1],
+            swap_scores(outputs),
             y,
         )
     if kind == "correction":
@@ -228,11 +236,15 @@ def train(pipeline, kind, resume=False):
             val_selection_regret=float(np.mean(regrets)),
         )
         if kind == "swap":
-            thresholds = (
-                tuple(round(0.0025 * i, 4) for i in range(13))
-                if cfg["swap_arch"] == "v2"
-                else (0.0, 0.005, 0.01, 0.02)
-            )
+            if cfg["swap_arch"] == "v3":
+                preds = np.array([predicted for predicted, _, _ in swap_choices], dtype=np.float64)
+                grid = [round(0.002 * i, 4) for i in range(41)]
+                quantiles = [round(float(q), 5) for q in np.quantile(preds, np.linspace(0.05, 0.8, 16))]
+                thresholds = tuple(sorted(set(grid + quantiles)))
+            elif cfg["swap_arch"] == "v2":
+                thresholds = tuple(round(0.0025 * i, 4) for i in range(13))
+            else:
+                thresholds = (0.0, 0.005, 0.01, 0.02)
             # Each validation query contributes its best predicted action or a no-op.
             gain, threshold = max(
                 (

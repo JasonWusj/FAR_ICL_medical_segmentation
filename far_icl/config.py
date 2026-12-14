@@ -121,8 +121,8 @@ def load_config(path, overrides=()):
             continue
         if not np.isfinite(cfg[key]) or cfg[key] < 0:
             raise ValueError(f"{key} must be finite and nonnegative")
-    if cfg["swap_arch"] not in {"v1", "v2"}:
-        raise ValueError("swap_arch must be v1 or v2")
+    if cfg["swap_arch"] not in {"v1", "v2", "v3"}:
+        raise ValueError("swap_arch must be v1, v2 or v3")
     if not 0 <= cfg["swap_dropout"] < 1:
         raise ValueError("swap_dropout must be in [0, 1)")
     if not np.isfinite(cfg["swap_weight_decay"]) or cfg["swap_weight_decay"] < 0:

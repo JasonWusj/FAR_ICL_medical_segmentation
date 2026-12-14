@@ -29,6 +29,18 @@ run_variant() {
         --set "swap_select_metric=${SWAP_SELECT_METRIC:-gain}"
       )
       ;;
+    v3)
+      method=swap
+      extra_args=(
+        --set swap_arch=v3
+        --set "hidden_dim=${HIDDEN_DIM:-128}"
+        --set "lr=${LR:-0.0003}"
+        --set "swap_dropout=${SWAP_DROPOUT:-0.3}"
+        --set "swap_weight_decay=${SWAP_WEIGHT_DECAY:-0.03}"
+        --set "swap_lr_schedule=${SWAP_LR_SCHEDULE:-cosine}"
+        --set "swap_select_metric=${SWAP_SELECT_METRIC:-gain}"
+      )
+      ;;
     knn|repair_cover) ;;
     *) echo "Unknown VARIANT: $variant" >&2; return 2 ;;
   esac
@@ -59,5 +71,13 @@ case "${1:-train}" in
         "$OUT/results/v2$suffix/per_case.json" --seed "$SEED" | tee "$OUT/logs/v2_vs_$variant$suffix.json"
     done
     ;;
-  *) echo "Usage: bash run.sh [oracle|train|eval|suite|compare_v2]" >&2; exit 2 ;;
+  compare_v3)
+    for variant in knn full v2 v3; do run_variant run "$variant" val; done
+    suffix="_${setting_tag}_val_seed${SEED}"
+    for variant in knn full v2; do
+      "$PYTHON" scripts/compare_results.py "$OUT/results/$variant$suffix/per_case.json" \
+        "$OUT/results/v3$suffix/per_case.json" --seed "$SEED" | tee "$OUT/logs/v3_vs_$variant$suffix.json"
+    done
+    ;;
+  *) echo "Usage: bash run.sh [oracle|train|eval|suite|compare_v2|compare_v3]" >&2; exit 2 ;;
 esac

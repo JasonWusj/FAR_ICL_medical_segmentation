@@ -420,7 +420,7 @@ class Pipeline:
             regional_predictions = None
             swap_record = {}
             if method == "swap":
-                from .swap import choose_swap, swap_inputs, swapped_set
+                from .swap import choose_swap, swap_inputs, swap_scores, swapped_set
 
                 selected, actions = self._swap_actions(case, candidates)
                 x = swap_inputs(
@@ -432,7 +432,8 @@ class Pipeline:
                     self.cfg["feature_mode"],
                     arch=getattr(ranker, "swap_arch", self.cfg["swap_arch"]),
                 )
-                logits, scores = ranker(x)
+                outputs = ranker(x)
+                logits, scores = outputs[0], swap_scores(outputs)
                 choice = choose_swap(scores, ranker.swap_threshold)
                 best = int(scores.argmax())
                 outgoing, incoming = actions[best]
